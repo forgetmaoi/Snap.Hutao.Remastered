@@ -24,6 +24,7 @@ public sealed partial class GitMetadataProvider : MetadataProviderBase, IGitMeta
     private readonly JsonSerializerOptions options;
 
     private volatile string repositoryDirectory = string.Empty;
+    private volatile string? offlineLocale;
 
     [GeneratedConstructor(CallBaseConstructor = true)]
     public partial GitMetadataProvider(IServiceProvider serviceProvider);
@@ -69,19 +70,57 @@ public sealed partial class GitMetadataProvider : MetadataProviderBase, IGitMeta
         using SentrySpanScope span = SentrySpanScope.StartOperation("metadata.git.repository", "metadata");
         span.SetData("metadata.repository", providerOptions.RepositoryName);
 
-        (bool isOk, ValueDirectory directory) = await gitRepositoryService.EnsureRepositoryAsync(providerOptions.RepositoryName, token).ConfigureAwait(false);
-        if (isOk)
+        offlineLocale = null;
+        repositoryDirectory = string.Empty;
+        try
         {
-            repositoryDirectory = directory;
+            (bool isOk, ValueDirectory directory) = await gitRepositoryService.EnsureRepositoryAsync(providerOptions.RepositoryName, token).ConfigureAwait(false);
+            if (isOk)
+            {
+                repositoryDirectory = directory;
+                return true;
+            }
+        }
+        catch (GitRepositoryException)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!await TryUseOfflineMetadataAsync(token).ConfigureAwait(false))
+            {
+                throw;
+            }
+
+            return true;
         }
 
-        return isOk;
+        return await TryUseOfflineMetadataAsync(token).ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> TryUseOfflineMetadataAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string folder = providerOptions.OfflineLocale;
+        if (!Directory.Exists(folder) ||
+            !await Task.Run(() => OfflineMetadataSnapshot.IsComplete(folder, token), token).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        token.ThrowIfCancellationRequested();
+        offlineLocale = folder;
+        repositoryDirectory = providerOptions.OfflineRoot;
+        Logger.LogWarning("Git metadata unavailable. Using the local OfflineMetadata snapshot. Newer game data may be missing.");
+        return true;
+    }
+
+    private string GetDataPath(string name)
+    {
+        return offlineLocale is { } folder ? Path.Combine(folder, name) : providerOptions.GetLocalizedLocalPath(name);
     }
 
     private async ValueTask<ImmutableArray<T>> ReadSingleFileAsync<T>(MetadataCategory category, CancellationToken token)
         where T : class
     {
-        string path = providerOptions.GetLocalizedLocalPath($"{category.Name}.json");
+        string path = GetDataPath($"{category.Name}.json");
         if (!File.Exists(path))
         {
             FileNotFoundException exception = new(SH.ServiceMetadataFileNotFound, category.Name);
@@ -103,7 +142,7 @@ public sealed partial class GitMetadataProvider : MetadataProviderBase, IGitMeta
     private async ValueTask<ImmutableArray<T>> ReadScatteredAsync<T>(MetadataCategory category, CancellationToken token)
         where T : class
     {
-        string path = providerOptions.GetLocalizedLocalPath(category.Name);
+        string path = GetDataPath(category.Name);
         if (!Directory.Exists(path))
         {
             DirectoryNotFoundException exception = new(SH.ServiceMetadataFileNotFound);

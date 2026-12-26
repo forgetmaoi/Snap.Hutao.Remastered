@@ -19,6 +19,10 @@ public sealed partial class GitMetadataProviderOptions
 
     public string RepositoryName { get; } = "Snap.Metadata";
 
+    // This optional directory belongs to the user. It is outside the managed Git checkout.
+    internal string OfflineRoot => Path.Combine(HutaoRuntime.DataDirectory, "OfflineMetadata");
+    internal string OfflineLocale => Path.Combine(OfflineRoot, "Genshin", cultureOptions.LocaleName);
+
     [field: MaybeNull]
     public string LocalizedDataFolder
     {
